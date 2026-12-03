@@ -47,6 +47,15 @@ DRY_RUN            = os.environ.get("JIKU_DRY_RUN", "") == "1"
 # PLAUD API
 # ========================
 
+def plaud_files(r):
+    """PLAUDの録音一覧の返事から録音を取り出す。鍵切れ（HTTP 200 で status -419 など）は例外にする。
+    2026-12-03：鍵が切れても「録音0件」に見えて黙って終わり、軸MTGの投稿が止まったため。"""
+    j = r.json()
+    if j.get("status", 0) != 0:
+        raise RuntimeError(f"PLAUDの鍵が使えません（status {j.get('status')}・{j.get('msg', '')}）。鍵の取り直しが必要です")
+    return j.get("data_file_list", [])
+
+
 def find_jiku_mtgs(start, end):
     """録音日が start〜end（date・両端含む）の「軸MTG」録音を古い順に返す。[(id, title, 録音日)]"""
     headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
@@ -59,7 +68,7 @@ def find_jiku_mtgs(start, end):
             headers=headers, timeout=30
         )
         r.raise_for_status()
-        files = r.json().get("data_file_list", [])
+        files = plaud_files(r)
         reached_older = False
         for f in files:
             title = f.get("filename", "") or f.get("title", "")

@@ -42,6 +42,15 @@ DOC_ONLY  = os.environ.get("DOC_ONLY", "").lower() == "true"    # 過去分の�
 # PLAUD API
 # ========================
 
+def plaud_files(r):
+    """PLAUDの録音一覧の返事から録音を取り出す。鍵切れ（HTTP 200 で status -419 など）は例外にする。
+    2026-12-03：鍵が切れても「録音0件」に見えて黙って終わり、軸MTGの投稿が止まったため。"""
+    j = r.json()
+    if j.get("status", 0) != 0:
+        raise RuntimeError(f"PLAUDの鍵が使えません（status {j.get('status')}・{j.get('msg', '')}）。鍵の取り直しが必要です")
+    return j.get("data_file_list", [])
+
+
 def find_latest_asaren():
     headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
     today = os.environ.get("TARGET_DATE", "") or datetime.now(JST).strftime("%Y-%m-%d")
@@ -53,7 +62,7 @@ def find_latest_asaren():
             headers=headers, timeout=30
         )
         r.raise_for_status()
-        files = r.json().get("data_file_list", [])
+        files = plaud_files(r)
         if not files:
             break
         for f in files:

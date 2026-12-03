@@ -42,6 +42,15 @@ LOG_TAB = "配信ログ"
 LOG_HEADER = ["録音ID", "配信日時", "録音タイトル", "配信先", "状態"]
 
 # ---- PLAUDトークン（ローカルはplaud_storage.json、Actionsは環境変数） ----
+def plaud_files(r):
+    """PLAUDの録音一覧の返事から録音を取り出す。鍵切れ（HTTP 200 で status -419 など）は例外にする。
+    2026-12-03：鍵が切れても「録音0件」に見えて黙って終わり、軸MTGの投稿が止まったため。"""
+    j = r.json()
+    if j.get("status", 0) != 0:
+        raise RuntimeError(f"PLAUDの鍵が使えません（status {j.get('status')}・{j.get('msg', '')}）。鍵の取り直しが必要です")
+    return j.get("data_file_list", [])
+
+
 def _plaud_token_local():
     """院長PCの _secrets から鍵を取る（期限が近ければ _tools/plaud_auth.py が自動で取り直す）"""
     import sys as _s
@@ -115,7 +124,7 @@ def find_target_files():
     r.raise_for_status()
     cutoff = datetime.now(JST) - timedelta(days=DAYS_BACK)
     results = []
-    for f in r.json().get("data_file_list", []):
+    for f in plaud_files(r):
         title = f.get("filename", "") or f.get("title", "")
         file_dt = datetime.fromtimestamp(f.get("start_time", 0) / 1000, tz=JST)
         if file_dt < cutoff:
@@ -137,7 +146,7 @@ def find_last_date(route):
     )
     r.raise_for_status()
     dates = [datetime.fromtimestamp(f.get("start_time", 0) / 1000, tz=JST).date()
-             for f in r.json().get("data_file_list", [])
+             for f in plaud_files(r)
              if norm(f.get("filename", "") or f.get("title", "")).startswith(route["match"])]
     return max(dates) if dates else None
 
@@ -348,6 +357,9 @@ def send_lw(dest, message, bot_id=None):
 
 
 def notify_shincho(message, bot_id=None):
+    if os.environ.get("NO_NOTIFY", "") in ("1", "true"):
+        print(f"  [試し・未送信] 院長DM: {message[:120]}")
+        return
     try:
         send_lw(("user", LW_SHINCHO_ID), message, bot_id=bot_id)
         print("  院長DM通知完了")
@@ -506,4 +518,14 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:
+        # 想定外のエラー（PLAUDの鍵切れなど）で赤になっても、院長に知らせずに終わらないように（2026-12-03）
+        import traceback
+        traceback.print_exc()
+        notify_shincho(f"⚠️【PLAUD配信Bot】エラーで止まりました（{type(e).__name__}: {str(e)[:150]}）。"
+                       "GitHub Actions のログを確認してください。", bot_id="12789558")
+        sys.exit(1)

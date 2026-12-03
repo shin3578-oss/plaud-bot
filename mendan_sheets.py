@@ -56,6 +56,15 @@ HEADER = ["面談日", "要約", "その日決まったTODO", "PLAUDリンク", 
 NON_STAFF_TABS = ("説明", "配信ログ", "シノ面談の取り込み")
 
 # ---- PLAUDトークン（ローカルはplaud_storage.json、Actionsは環境変数） ----
+def plaud_files(r):
+    """PLAUDの録音一覧の返事から録音を取り出す。鍵切れ（HTTP 200 で status -419 など）は例外にする。
+    2026-12-03：鍵が切れても「録音0件」に見えて黙って終わり、軸MTGの投稿が止まったため。"""
+    j = r.json()
+    if j.get("status", 0) != 0:
+        raise RuntimeError(f"PLAUDの鍵が使えません（status {j.get('status')}・{j.get('msg', '')}）。鍵の取り直しが必要です")
+    return j.get("data_file_list", [])
+
+
 def _plaud_token_local():
     """院長PCの _secrets から鍵を取る（期限が近ければ _tools/plaud_auth.py が自動で取り直す）"""
     import sys as _s
@@ -123,7 +132,7 @@ def find_mendan_files():
     r.raise_for_status()
     cutoff = datetime.now(JST) - timedelta(days=DAYS_BACK)
     results = []
-    for f in r.json().get("data_file_list", []):
+    for f in plaud_files(r):
         title = f.get("filename", "") or f.get("title", "")
         # 「面談（…）」＝院長実施 / 「幹部面談（…）」＝幹部実施。面接(採用)は対象外
         is_kanbu = title.startswith(f"{KANBU_PREFIX}（") or title.startswith(f"{KANBU_PREFIX}(")
@@ -409,6 +418,9 @@ def color_row(service, sheet_id, row_no, is_kanbu, ssid=None):
 def notify_shincho(message, bot_id=None):
     """院長DMへ通知。bot_id を渡すと送信元Botを変えられる
     （完了報告=12786833／異常の見張り=失敗通知Bot 12789558）。"""
+    if os.environ.get("NO_NOTIFY", "") in ("1", "true"):
+        print(f"  [試し・未送信] 院長DM: {message[:120]}")
+        return
     if not LW_PRIVATE_KEY:
         print("  LW_PRIVATE_KEY未設定のため通知スキップ")
         return
@@ -552,4 +564,14 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:
+        # 想定外のエラー（PLAUDの鍵切れなど）で赤になっても、院長に知らせずに終わらないように（2026-12-03）
+        import traceback
+        traceback.print_exc()
+        notify_shincho(f"⚠️【面談記録シートBot】エラーで止まりました（{type(e).__name__}: {str(e)[:150]}）。"
+                       "GitHub Actions のログを確認してください。", bot_id="12789558")
+        sys.exit(1)
