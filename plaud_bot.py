@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-軸MTG Bot - 毎週 水・木・金・土 21:00 JST (GitHub Actions / LINE WORKS Bot API)
+軸MTG Bot - 毎週 水・木・金・土 21:00 ＋ 木曜の朝7:00 JST (GitHub Actions / LINE WORKS Bot API)
 1. PLAUDから今週（月曜〜当日）の「軸MTG」録音のうち、まだ投稿していないものの要約を取得
 2. Google Docsに追記（録音IDを一緒に書く＝次の夜の重複防止に使う）
 3. LINE WORKS Bot APIで「軸」チャンネルに投稿
@@ -9,6 +9,11 @@
 PLAUDへのアップロードが水曜のうちに済まないことが多い。以前は水曜の当日分しか探さず、
 木曜以降に上がった録音は永久に拾われなかった。今は土曜の夜まで毎晩探し、
 上がっていれば投稿する。投稿済みかどうかは Google Docs に残した録音ID（旧分は共有URL）で判定する。
+
+【水曜の夜と木曜の朝の刻み（院長指示 2026-12-03）】
+水曜は 21:00・22:00・23:00・24:00 の4回探す。それでも無ければ、木曜の朝 7:00・8:00・9:00 の3回探す。
+木〜土の夜21:00（各3回）はそのまま続ける。
+Cron-job.org は「水〜土の 7:00 と 21:00」に起動するので、朝の起動は木曜だけ働き、水・金・土の朝はすぐ終える（通知なし）。
 """
 import json, gzip, requests, os, sys, time, re
 from sheets_retry import requests_session  # 一時エラー(503/タイムアウト)を自動で再試行（2026-09-12）
@@ -309,10 +314,19 @@ def main():
     manual = bool(os.environ.get("TARGET_DATE"))
     today = (datetime.strptime(os.environ["TARGET_DATE"], "%Y-%m-%d").date() if manual
              else datetime.now(JST).date())
-    if DRY_RUN and os.environ.get("JIKU_AS_OF"):
+    if DRY_RUN and os.environ.get("JIKU_AS_OF") and not manual:
         # 試運転だけ：「この日の夜に動いたら」を再現する（投稿済み判定を実データで確かめる用）
         today = datetime.strptime(os.environ["JIKU_AS_OF"], "%Y-%m-%d").date()
     wd = today.weekday()   # 月=0 … 水=2 … 土=5
+    # 朝の起動か夜の起動か（Cron-job.org が 7:00 と 21:00 に同じジョブで起動するため時刻で分ける）
+    # slot 指定があればそれに従う。試運転で as_of だけ指定したときは夜の起動として扱う（入力の説明どおり）
+    slot = os.environ.get("JIKU_SLOT", "").strip()
+    if not slot and DRY_RUN and os.environ.get("JIKU_AS_OF"):
+        slot = "night"
+    morning = (not manual) and ((slot == "morning") if slot else datetime.now(JST).hour < 12)
+    if morning and wd != 3:
+        print("朝の起動は木曜だけ探します（水曜の夜に間に合わなかった分の追いかけ）。今日は何もせず終えます")
+        return
 
     if manual:
         # 取り直し：指定日の録音だけを、投稿済みかどうかに関わらず投稿する（従来どおり）
@@ -324,7 +338,8 @@ def main():
         # 休診の判定は「実行した日」ではなく「軸MTGを開くはずだった水曜」で見る
         mtg_day_closed = closed_reason(start + timedelta(days=2))
 
-    MAX_ATTEMPTS         = 6 if (manual or wd == 2) else 3   # 水曜は深夜まで、木〜土は23時まで
+    # 水曜の夜＝21・22・23・24時の4回、木曜の朝＝7・8・9時の3回、木〜土の夜＝21〜23時の3回（院長指示 2026-12-03）
+    MAX_ATTEMPTS         = 6 if manual else (4 if wd == 2 else 3)
     RETRY_INTERVAL       = 3600
     ALERT_AFTER_ATTEMPTS = 2
     alert_sent = False
@@ -351,6 +366,8 @@ def main():
                     todo.append((fid, title, rec_date))
             if not todo and not posted:
                 print("今週の軸MTGはすべて投稿済みです")
+                if morning:
+                    return   # 木曜の朝は追いかけ専用。投稿済みの1行は夜の起動が出す
                 send_skip_notice(f"【軸MTGBot】今週の軸MTGは投稿済みです（{len(candidates)}件）")
                 return
             candidates = todo
@@ -362,15 +379,17 @@ def main():
             print("軸MTGファイルが見つかりません")
             if mtg_day_closed:
                 print(f"今週の水曜は{mtg_day_closed} → 軸MTGはないため何もしません")
+                if morning:
+                    return   # 水曜の夜に同じ1行を送り済み
                 send_skip_notice(f"【軸MTGBot】今週の水曜は{mtg_day_closed}のため、軸MTGはありません")
                 return
 
-            if wd == 2 and attempt >= ALERT_AFTER_ATTEMPTS and not alert_sent:
+            if wd == 2 and not manual and attempt >= ALERT_AFTER_ATTEMPTS and not alert_sent:
                 send_alert_to_shincho(
                     f"【軸MTGBot】{today} の軸MTGファイルがPLAUDで見つかりません。\n\n"
                     "録音がある場合はPLAUDをアップロードしてください。\n"
-                    "今夜のうちに上がれば投稿します。間に合わなくても、木・金・土の21時にもう一度探して"
-                    "自動で軸チャンネルに投稿します。\n\n"
+                    "今夜24時までに上がれば投稿します。間に合わなくても、明日（木曜）の朝7時・8時・9時と、"
+                    "木・金・土の21時にもう一度探して、自動で軸チャンネルに投稿します。\n\n"
                     "今週軸MTGがない場合はこのメッセージは無視してください。"
                 )
                 alert_sent = True
@@ -426,7 +445,9 @@ def main():
         # 録音はあるのに要約が生成されないまま終わった＝投稿漏れ。黙って成功にしない
         send_alert_to_shincho(
             f"⚠️【軸MTGBot】{today} 軸MTGの録音は見つかりましたが、要約が生成されず投稿できませんでした。"
-            "PLAUD側を確認してください（要約ができれば次の晩に自動で投稿します）。",
+            "PLAUD側を確認してください"
+            + ("（要約ができたらAIに「軸MTGを取り直して」と言えば投稿します）。" if (manual or wd == 5) else
+               "（要約ができれば" + ("明日の朝7時から" if wd == 2 and not morning else "次の21時に") + "自動で投稿します）。"),
             bot_id=LW_FAIL_BOT_ID
         )
         sys.exit(1)
@@ -436,7 +457,10 @@ def main():
     print(f"{MAX_ATTEMPTS}回試みましたが軸MTGファイルが見つかりませんでした")
     if manual:
         return
-    if wd == 5:
+    if morning:
+        send_skip_notice("【軸MTGBot】木曜の朝9時まで探しましたが、今週の軸MTGの録音はまだ上がっていません。"
+                         "今夜21時にもう一度探します")
+    elif wd == 5:
         # 土曜が最後の晩。ここで見つからなければ今週分は自動では拾わない
         send_alert_to_shincho(
             f"【軸MTGBot】今週（{start}〜{end}）の軸MTGの録音は、土曜の夜まで探しましたが見つかりませんでした。\n"
@@ -449,4 +473,14 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:
+        # PLAUD・Docs・LINE WORKS の想定外のエラーで赤になっても、院長に知らせずに終わらないように
+        import traceback
+        traceback.print_exc()
+        send_alert_to_shincho(f"⚠️【軸MTGBot】エラーで止まりました（{type(e).__name__}: {str(e)[:150]}）。"
+                              "GitHub Actions のログを確認してください。", bot_id=LW_FAIL_BOT_ID)
+        sys.exit(1)
