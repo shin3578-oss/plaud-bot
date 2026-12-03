@@ -21,6 +21,7 @@ HTTP = requests_session()
 from datetime import datetime, timezone, timedelta
 
 from clinic_calendar import closed_reason
+import plaud_v4
 
 JST = timezone(timedelta(hours=9))
 
@@ -47,28 +48,15 @@ DRY_RUN            = os.environ.get("JIKU_DRY_RUN", "") == "1"
 # PLAUD API
 # ========================
 
-def plaud_files(r):
-    """PLAUDの録音一覧の返事から録音を取り出す。鍵切れ（HTTP 200 で status -419 など）は例外にする。
-    2026-12-03：鍵が切れても「録音0件」に見えて黙って終わり、軸MTGの投稿が止まったため。"""
-    j = r.json()
-    if j.get("status", 0) != 0:
-        raise RuntimeError(f"PLAUDの鍵が使えません（status {j.get('status')}・{j.get('msg', '')}）。鍵の取り直しが必要です")
-    return j.get("data_file_list", [])
-
-
 def find_jiku_mtgs(start, end):
-    """録音日が start〜end（date・両端含む）の「軸MTG」録音を古い順に返す。[(id, title, 録音日)]"""
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
+    """録音日が start〜end（date・両端含む）の「軸MTG」録音を古い順に返す。[(id, title, 録音日)]
+    2026-12-03：PLAUD 4.0 の窓口へ（plaud_v4.py）。鍵切れは例外になり、黙って「0件」にはならない"""
     print(f"対象期間: {start} 〜 {end}")
     found, in_range = [], []
     skip, limit = 0, 50
+    lister = plaud_v4.Files(PLAUD_TOKEN, HTTP)
     while True:
-        r = HTTP.get(
-            f"{PLAUD_API}/file/simple/web?skip={skip}&limit={limit}&is_trash=0&sort_by=start_time&is_desc=true",
-            headers=headers, timeout=30
-        )
-        r.raise_for_status()
-        files = plaud_files(r)
+        files = lister.page(skip, limit)
         reached_older = False
         for f in files:
             title = f.get("filename", "") or f.get("title", "")
@@ -92,10 +80,7 @@ def find_jiku_mtgs(start, end):
 
 
 def get_file_detail(file_id):
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    r = HTTP.get(f"{PLAUD_API}/file/detail/{file_id}", headers=headers, timeout=30)
-    r.raise_for_status()
-    return r.json().get("data", {})
+    return plaud_v4.detail(PLAUD_TOKEN, file_id, HTTP)
 
 
 def get_file_summary(detail):
@@ -121,7 +106,7 @@ def get_file_summary(detail):
                 text = r_s3.content.decode('utf-8').strip()
                 if text:
                     # 画像リンクを除去 (![...](...)
-                    text = re.sub(r'!\[.*?\]\(.*?\)', '', text)
+                    text = re.sub(r'!\[.*?\]\(.*?\)|\[[^\]]*\]\(plaud://[^)]*\)', '', text)
                     # コア・シノプシス（他録音との合体要約）セクションを除去
                     text = re.sub(r'##\s*コア[・･]シノプシス.*?(?=##|\Z)', '', text, flags=re.DOTALL)
                     # 余分な空行を整理
@@ -146,41 +131,15 @@ def peek_share_url(file_id):
     headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
     r = HTTP.post(
         f"{PLAUD_API}/share/public/get", headers=headers,
-        json={"object_id": file_id, "object_type": "file"}, timeout=30
+        json={"object_id": plaud_v4.full_id(file_id), "object_type": "file"}, timeout=30
     )
     r.raise_for_status()
     return (r.json().get("data") or {}).get("share_url", "")
 
 
-def get_share_url(file_id, note_ids):
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    content_config = {"overview": True, "transcript": False, "audio": False, "notes": note_ids}
-
-    r = HTTP.post(
-        f"{PLAUD_API}/share/public/get", headers=headers,
-        json={"object_id": file_id, "object_type": "file"}, timeout=30
-    )
-    r.raise_for_status()
-    data = r.json().get("data", {})
-    share_url = data.get("share_url", "")
-
-    if share_url:
-        cfg = data.get("content_config", {})
-        if not cfg.get("overview") or not cfg.get("notes") or cfg.get("transcript"):
-            HTTP.post(
-                f"{PLAUD_API}/share/public/update", headers=headers,
-                json={"object_id": file_id, "object_type": "file", "content_config": content_config},
-                timeout=30
-            )
-        return share_url
-
-    r2 = HTTP.post(
-        f"{PLAUD_API}/share/public/create", headers=headers,
-        json={"object_id": file_id, "object_type": "file", "content_config": content_config},
-        timeout=30
-    )
-    r2.raise_for_status()
-    return r2.json().get("data", {}).get("share_url", "")
+def get_share_url(file_id, note_ids=None):
+    """要約だけの共有リンク（2026-12-03 PLAUD 4.0 の設定へ。note_ids は旧の名残で使わない）"""
+    return plaud_v4.share_url(PLAUD_TOKEN, file_id, HTTP)
 
 
 # ========================

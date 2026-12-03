@@ -11,6 +11,7 @@ NO_NOTIFY=true のときは院長DM・チャンネルへ何も送らない（文
 """
 import json, gzip, requests, os, sys, time, re
 from sheets_retry import requests_session  # 一時エラー(503/タイムアウト)を自動で再試行（2026-09-12）
+import plaud_v4  # PLAUD 4.0 の窓口（2026-12-03）
 HTTP = requests_session()
 from datetime import datetime, timezone, timedelta
 
@@ -42,27 +43,13 @@ DOC_ONLY  = os.environ.get("DOC_ONLY", "").lower() == "true"    # 過去分の�
 # PLAUD API
 # ========================
 
-def plaud_files(r):
-    """PLAUDの録音一覧の返事から録音を取り出す。鍵切れ（HTTP 200 で status -419 など）は例外にする。
-    2026-12-03：鍵が切れても「録音0件」に見えて黙って終わり、軸MTGの投稿が止まったため。"""
-    j = r.json()
-    if j.get("status", 0) != 0:
-        raise RuntimeError(f"PLAUDの鍵が使えません（status {j.get('status')}・{j.get('msg', '')}）。鍵の取り直しが必要です")
-    return j.get("data_file_list", [])
-
-
 def find_latest_asaren():
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
     today = os.environ.get("TARGET_DATE", "") or datetime.now(JST).strftime("%Y-%m-%d")
     print(f"対象日付: {today}")
     # 新しい順に50件ずつ。対象日より古い録音まで来たら打ち切る（過去分の書き足しで50件より奥を探すため・2026-11-27）
+    lister = plaud_v4.Files(PLAUD_TOKEN, HTTP)   # 2026-12-03 PLAUD 4.0 の窓口へ
     for skip in range(0, 1000, 50):
-        r = HTTP.get(
-            f"{PLAUD_API}/file/simple/web?skip={skip}&limit=50&is_trash=0&sort_by=start_time&is_desc=true",
-            headers=headers, timeout=30
-        )
-        r.raise_for_status()
-        files = plaud_files(r)
+        files = lister.page(skip, 50)
         if not files:
             break
         for f in files:
@@ -82,10 +69,7 @@ def find_latest_asaren():
 
 
 def get_file_detail(file_id):
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    r = HTTP.get(f"{PLAUD_API}/file/detail/{file_id}", headers=headers, timeout=30)
-    r.raise_for_status()
-    return r.json().get("data", {})
+    return plaud_v4.detail(PLAUD_TOKEN, file_id, HTTP)
 
 
 def get_file_summary(detail):
@@ -110,7 +94,7 @@ def get_file_summary(detail):
             try:
                 text = r_s3.content.decode('utf-8').strip()
                 if text:
-                    text = re.sub(r'!\[.*?\]\(.*?\)', '', text)
+                    text = re.sub(r'!\[.*?\]\(.*?\)|\[[^\]]*\]\(plaud://[^)]*\)', '', text)
                     text = re.sub(r'##\s*コア[・･]シノプシス.*?(?=##|\Z)', '', text, flags=re.DOTALL)
                     text = re.sub(r'\n{3,}', '\n\n', text).strip()
                     if text:
@@ -128,36 +112,9 @@ def get_note_ids(detail):
             and item.get("data_id")]
 
 
-def get_share_url(file_id, note_ids):
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    content_config = {"overview": True, "transcript": False, "audio": False, "notes": note_ids}
-
-    r = HTTP.post(
-        f"{PLAUD_API}/share/public/get", headers=headers,
-        json={"object_id": file_id, "object_type": "file"}, timeout=30
-    )
-    r.raise_for_status()
-    data = r.json().get("data", {})
-    share_url = data.get("share_url", "")
-
-    if share_url:
-        cfg = data.get("content_config", {})
-        if not cfg.get("overview") or not cfg.get("notes") or cfg.get("transcript"):
-            r_upd = HTTP.post(
-                f"{PLAUD_API}/share/public/update", headers=headers,
-                json={"object_id": file_id, "object_type": "file", "content_config": content_config},
-                timeout=30
-            )
-            print(f"共有設定更新: {r_upd.status_code}")  # 本文はリンクを含むので公開ログに出さない
-        return share_url
-
-    r2 = HTTP.post(
-        f"{PLAUD_API}/share/public/create", headers=headers,
-        json={"object_id": file_id, "object_type": "file", "content_config": content_config},
-        timeout=30
-    )
-    r2.raise_for_status()
-    return r2.json().get("data", {}).get("share_url", "")
+def get_share_url(file_id, note_ids=None):
+    """要約だけの共有リンク（2026-12-03 PLAUD 4.0 の設定へ。note_ids は旧の名残で使わない）"""
+    return plaud_v4.share_url(PLAUD_TOKEN, file_id, HTTP)
 
 
 # ========================

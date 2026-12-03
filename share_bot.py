@@ -23,6 +23,7 @@ from pathlib import Path
 
 import requests
 from sheets_retry import requests_session  # 一時エラー(503/タイムアウト)を自動で再試行（2026-09-12）
+import plaud_v4  # PLAUD 4.0 の窓口（2026-12-03）
 HTTP = requests_session()
 
 from clinic_calendar import closed_reason
@@ -42,15 +43,6 @@ LOG_TAB = "配信ログ"
 LOG_HEADER = ["録音ID", "配信日時", "録音タイトル", "配信先", "状態"]
 
 # ---- PLAUDトークン（ローカルはplaud_storage.json、Actionsは環境変数） ----
-def plaud_files(r):
-    """PLAUDの録音一覧の返事から録音を取り出す。鍵切れ（HTTP 200 で status -419 など）は例外にする。
-    2026-12-03：鍵が切れても「録音0件」に見えて黙って終わり、軸MTGの投稿が止まったため。"""
-    j = r.json()
-    if j.get("status", 0) != 0:
-        raise RuntimeError(f"PLAUDの鍵が使えません（status {j.get('status')}・{j.get('msg', '')}）。鍵の取り直しが必要です")
-    return j.get("data_file_list", [])
-
-
 def _plaud_token_local():
     """院長PCの _secrets から鍵を取る（期限が近ければ _tools/plaud_auth.py が自動で取り直す）"""
     import sys as _s
@@ -116,15 +108,10 @@ def norm(title):
 # ==============================
 def find_target_files():
     """過去DAYS_BACK日の録音から、ルートに一致するものを古い順で返す"""
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    r = HTTP.get(
-        f"{PLAUD_API}/file/simple/web?skip=0&limit=200&is_trash=0&sort_by=start_time&is_desc=true",
-        headers=headers, timeout=30,
-    )
-    r.raise_for_status()
+    files = plaud_v4.Files(PLAUD_TOKEN, HTTP).page(0, 200)   # 2026-12-03 PLAUD 4.0 の窓口へ
     cutoff = datetime.now(JST) - timedelta(days=DAYS_BACK)
     results = []
-    for f in plaud_files(r):
+    for f in files:
         title = f.get("filename", "") or f.get("title", "")
         file_dt = datetime.fromtimestamp(f.get("start_time", 0) / 1000, tz=JST)
         if file_dt < cutoff:
@@ -139,23 +126,15 @@ def find_target_files():
 
 def find_last_date(route):
     """そのルートの録音で一番新しい日付（直近200件から）。無ければNone"""
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    r = HTTP.get(
-        f"{PLAUD_API}/file/simple/web?skip=0&limit=200&is_trash=0&sort_by=start_time&is_desc=true",
-        headers=headers, timeout=30,
-    )
-    r.raise_for_status()
+    files = plaud_v4.Files(PLAUD_TOKEN, HTTP).page(0, 200)   # 2026-12-03 PLAUD 4.0 の窓口へ
     dates = [datetime.fromtimestamp(f.get("start_time", 0) / 1000, tz=JST).date()
-             for f in plaud_files(r)
+             for f in files
              if norm(f.get("filename", "") or f.get("title", "")).startswith(route["match"])]
     return max(dates) if dates else None
 
 
 def get_file_detail(file_id):
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    r = HTTP.get(f"{PLAUD_API}/file/detail/{file_id}", headers=headers, timeout=30)
-    r.raise_for_status()
-    return r.json().get("data", {})
+    return plaud_v4.detail(PLAUD_TOKEN, file_id, HTTP)
 
 
 def has_summary(detail):
@@ -212,25 +191,9 @@ def split_message(text, limit=1900):
     return parts
 
 
-def get_share_url(file_id, note_ids):
-    """共有リンクを取得（無ければ作成）。文字起こし・音声は常に非表示"""
-    headers = {"Authorization": PLAUD_TOKEN, "Content-Type": "application/json"}
-    cfg = {"overview": True, "transcript": False, "audio": False, "notes": note_ids}
-    r = HTTP.post(f"{PLAUD_API}/share/public/get", headers=headers,
-                      json={"object_id": file_id, "object_type": "file"}, timeout=30)
-    r.raise_for_status()
-    data = r.json().get("data", {})
-    url = data.get("share_url", "")
-    if url:
-        c = data.get("content_config", {})
-        if not c.get("overview") or not c.get("notes") or c.get("transcript"):
-            HTTP.post(f"{PLAUD_API}/share/public/update", headers=headers,
-                          json={"object_id": file_id, "object_type": "file", "content_config": cfg}, timeout=30)
-        return url
-    r2 = HTTP.post(f"{PLAUD_API}/share/public/create", headers=headers,
-                       json={"object_id": file_id, "object_type": "file", "content_config": cfg}, timeout=30)
-    r2.raise_for_status()
-    return r2.json().get("data", {}).get("share_url", "")
+def get_share_url(file_id, note_ids=None):
+    """要約だけの共有リンク（2026-12-03 PLAUD 4.0 の設定へ。note_ids は旧の名残で使わない）"""
+    return plaud_v4.share_url(PLAUD_TOKEN, file_id, HTTP)
 
 
 # ==============================
