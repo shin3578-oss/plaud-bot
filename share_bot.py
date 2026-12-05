@@ -3,6 +3,7 @@
 PLAUD配信Bot - 録音タイトルをトリガーに、PLAUD要約の共有リンクをLINEワークスへ自動配信
   - 「面談（桑野）」→ 桑野碧さんの個人DM（金曜14時〜の面談。当日夜に配信）
   - 「面談（斉藤）」→ 斉藤愛莉さんの個人DM（不定期）
+  - 「面談（重野）」→ 重野茜さんの個人DM（不定期。2026-12-05 院長指示・3スターになったため）
   - 「面談（篠宮）」→ シノ（篠宮翔鳳さん）の個人DM（木曜。2026-10-01 院長指示で事務MTGと入れ替え）
   - 「面談（秋野）」→ 秋野友希先生の個人DM（月1回。2026-10-31 院長指示）。リンクではなく要約の本文だけを送る
     （院長「録音や文字起こしはなし、要約だけね」）。最後の面談から40日あくと院長DMへ知らせる（7日おき）
@@ -82,6 +83,10 @@ ROUTES = [
     {"key": "mendan_saito", "match": "面談（斉藤）",
      "dest": ("user", "ov.20438@ovalcourtdental"),  # 斉藤愛莉さん
      "dest_label": "斉藤さんDM", "header": "【面談議事録】", "expect_weekday": None},  # 不定期
+    # 2026-12-05 院長「今日から重野も3スターだから、重野さんに面談要約シェアしてあげて」
+    {"key": "mendan_shigeno", "match": "面談（重野）",
+     "dest": ("user", "ov.02757@ovalcourtdental"),  # 重野茜さん
+     "dest_label": "重野さんDM", "header": "【面談議事録】", "expect_weekday": None},  # 不定期
     {"key": "mendan_shino", "match": "面談（篠宮）",
      "dest": ("user", "asukasama23@ovalcourtdental"),  # 篠宮翔鳳さん（シノ）
      "dest_label": "シノDM", "header": "【面談議事録】", "expect_weekday": 3},  # 木曜
