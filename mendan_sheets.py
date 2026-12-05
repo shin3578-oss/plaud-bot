@@ -46,9 +46,10 @@ CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 KANBU_SHEET_ID = os.environ.get("MENDAN_KANBU_SHEET_ID", "1_WoiIeYFlG3RE30qm2aFwW3C7sgivPSC7iyQpzzPm7Y")
 KANBU_PREFIX = "幹部面談"
 # 幹部シェア用に載せてよいスタッフ（ホワイトリスト。ここに無い人は幹部スプシに記録しない）
+# 2026-12-06 重野茜を外した（院長「先日のやつから、院長用にだけシェアで」・3スター）。11/24の2件も幹部スプシから外した
 KANBU_STAFF = set(filter(None, os.environ.get(
     "MENDAN_KANBU_STAFF",
-    "田口咲奈,小西瑛子,石川真里,山本心奈,若澤未羽,内藤友菜,森はるか,竹内由佳,重野茜").split(",")))
+    "田口咲奈,小西瑛子,石川真里,山本心奈,若澤未羽,内藤友菜,森はるか,竹内由佳").split(",")))
 # 院長スプシの行の色分け：幹部が実施した面談＝薄い緑／院長が実施した面談＝白
 KANBU_BG = {"red": 0.87, "green": 0.95, "blue": 0.87}
 
