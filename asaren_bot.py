@@ -35,8 +35,14 @@ LW_ASAREN_CH      = "6854ad46-6be5-bc50-f6ea-5efa1831062f"
 LW_SHINCHO_ID     = "shin@ovalcourtdental"
 LW_PRIVATE_KEY    = os.environ["LW_PRIVATE_KEY"]
 
-NO_NOTIFY = os.environ.get("NO_NOTIFY", "").lower() == "true"   # 試し実行：誰にも送らない
+NO_NOTIFY = os.environ.get("NO_NOTIFY", "").lower() in ("true", "1")   # 試し実行：誰にも送らない
 DOC_ONLY  = os.environ.get("DOC_ONLY", "").lower() == "true"    # 過去分の書き足し：ドキュメントだけ
+# 夜の見回り（late_sweep.py・21:00〜23:50）から呼ばれる1回だけの探し直し（2026-12-09 院長
+# 「一日中録音していて朝練・面談を切り分けるのが遅くなる。もっと遅くまで取りに行って」）。
+# ASAREN_ONCE=1：待たずに1回だけ探す／ASAREN_FINAL=1：その夜の最後の回（要約が無いままなら知らせる）
+ASAREN_ONCE  = os.environ.get("ASAREN_ONCE", "") == "1"
+ASAREN_FINAL = os.environ.get("ASAREN_FINAL", "") == "1"
+TARGET_GIVEN = bool(os.environ.get("TARGET_DATE"))  # 起動時に日付が手で渡されたか（main の中で今日の日付を入れる前に控える）
 
 
 # ========================
@@ -268,7 +274,7 @@ def main():
     RETRY_INTERVAL = 3300      # 55分
     ALERT_AFTER_ATTEMPTS = 2   # 2回目（10:55頃）まで見つからなければ1度だけアラート送信
     START_AT_HOUR = 10
-    if DOC_ONLY or NO_NOTIFY:  # 過去分の書き足し・試し実行は待たない
+    if DOC_ONLY or NO_NOTIFY or ASAREN_ONCE:  # 過去分の書き足し・試し実行・夜の見回りは待たない
         MAX_ATTEMPTS = 1
     elif not os.environ.get("TARGET_DATE"):
         now = datetime.now(JST)
@@ -296,7 +302,8 @@ def main():
                 alert = (
                     f"【朝練Bot】{today} の朝練ファイルがPLAUDで見つかりません。\n\n"
                     "朝練がある場合はPLAUDをアップロードしてください。\n"
-                    "アップロードされ次第、自動で歯科医師チャンネルに投稿します。\n\n"
+                    "アップロードされ次第、自動で歯科医師チャンネルに投稿します"
+                    + ("。\n\n" if TARGET_GIVEN else "（今夜23:50まで探します）。\n\n") +
                     "本日朝練がない場合はこのメッセージは無視してください。"
                 )
                 send_alert_to_shincho(alert)
@@ -344,13 +351,22 @@ def main():
                 bot_id=LW_FAIL_BOT_ID)
             sys.exit(1)
 
-        if alert_sent:
-            send_alert_to_shincho(f"✅ 朝練議事録を歯科医師チャンネルに投稿しました。\n{title}")
+        if alert_sent or ASAREN_ONCE:
+            # 夜の見回りで投稿できた＝朝の回で「見つかりません」を送っているので、片づいたことも知らせる
+            send_alert_to_shincho(f"✅ 朝練議事録を歯科医師チャンネルに投稿しました。\n{title}", bot_id=LW_SKIP_BOT_ID)
 
         print(f"完了: {datetime.now(JST).strftime('%Y-%m-%d %H:%M:%S')}")
         return
 
+    if ASAREN_ONCE and not ASAREN_FINAL:
+        # 夜の見回りの途中の回（21:00・22:00・23:00）。最後の23:50の回がまだ探すので、ここでは知らせない
+        print("朝練はまだ投稿できていません。夜の見回りの次の回でもう一度探します")
+        return
     print(f"{MAX_ATTEMPTS}回試みましたが朝練ファイルが見つかりませんでした（本日朝練なしの可能性）")
+    if found_but_no_summary and not (ASAREN_ONCE or DOC_ONLY or TARGET_GIVEN):
+        # 昼の回（〜14:35）で要約がまだ無いだけなら、夜の見回り（21:00〜23:50）が続きを探す。知らせるのは夜の最後の回
+        print("要約がまだ無いため、夜の見回り（21:00〜23:50）に任せます")
+        return
     if found_but_no_summary:
         # ファイルはあるのに要約が生成されないまま終わった＝投稿漏れ。黙って成功にしない
         send_alert_to_shincho(

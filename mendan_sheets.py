@@ -526,7 +526,10 @@ def main():
         msg = "⚠️【面談記録】一部の面談が記録できませんでした\n\n" + "\n".join(errors)
         if parse_failures:
             msg += f"\n\nAI要約の解析失敗 {len(parse_failures)}件（AIの返答の全文はGitHubのログに出ています）"
-        notify_shincho(msg)
+        if os.environ.get("LATE_QUIET") == "1":  # 夜の見回りの途中の回（late_sweep.py）は同じエラーを何度も送らない。最後の23:50の回で知らせる
+            print("[夜の途中の回・院長DMは最後の回で] " + msg.splitlines()[0])
+        else:
+            notify_shincho(msg)
         sys.exit(1)
 
 
@@ -539,6 +542,8 @@ if __name__ == "__main__":
         # 想定外のエラー（PLAUDの鍵切れなど）で赤になっても、院長に知らせずに終わらないように（2026-12-03）
         import traceback
         traceback.print_exc()
-        notify_shincho(f"⚠️【面談記録シートBot】エラーで止まりました（{type(e).__name__}: {str(e)[:150]}）。"
-                       "GitHub Actions のログを確認してください。", bot_id="12789558")
+        # 夜の見回りの途中の回（late_sweep.py）は同じエラーを何度も送らない。最後の23:50の回で知らせる
+        if os.environ.get("LATE_QUIET") != "1":
+            notify_shincho(f"⚠️【面談記録シートBot】エラーで止まりました（{type(e).__name__}: {str(e)[:150]}）。"
+                           "GitHub Actions のログを確認してください。", bot_id="12789558")
         sys.exit(1)

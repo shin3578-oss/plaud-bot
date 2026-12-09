@@ -385,7 +385,18 @@ def main():
         return
 
     sent, pending, errors = [], [], []
-    log_rows = []
+
+    def _log_now(row):
+        # 1件送るごとにすぐ配信ログへ書く（2026-12-09〜。夜の見回りで1時間おきに動くため、
+        # 最後にまとめて書く途中で落ちると、次の回に同じ要約をスタッフへ再送してしまう）
+        try:
+            append_log(service, [row])
+        except Exception as e:
+            # 書けなければ再送のおそれがあるので、途中の回でも必ず知らせ、今夜の配信を止める（終了コード3）
+            notify_shincho(f"⚠️【PLAUD配信Bot】配信は済みましたが配信ログに書けませんでした（{type(e).__name__}）。"
+                           f"同じ要約の再送を防ぐため、今夜の配信を止めます。\n・{row[2]}", bot_id=LW_FAIL_BOT_ID)
+            open("share_stopped.flag", "w").close()  # 21:00の段で起きても、夜の見回り（late_sweep.py）が読んで止まる
+            sys.exit(3)
     for f in files:
         if f["id"] in sent_ids:
             continue
@@ -413,7 +424,7 @@ def main():
                             raise
                         # 途中まで届いた分を翌日また送らないよう、配信済み（一部）で残して院長に知らせる
                         if SHARE_MODE != "test":
-                            log_rows.append([f["id"], now.strftime("%Y-%m-%d %H:%M"), f["title"],
+                            _log_now([f["id"], now.strftime("%Y-%m-%d %H:%M"), f["title"],
                                              route["dest_label"], f"一部のみ配信（{i - 1}/{len(parts)}）"])
                         raise RuntimeError(f"{i}/{len(parts)}通目で失敗（{i - 1}通目までは送信済み・残りは手で送ってください）: {e}")
             else:
@@ -425,16 +436,20 @@ def main():
             print(f"  配信[{route['dest_label']}]: {f['title']}")
             sent.append(f"{route['dest_label']}: {f['title']}")
             if SHARE_MODE != "test":
-                log_rows.append([f["id"], now.strftime("%Y-%m-%d %H:%M"), f["title"],
+                _log_now([f["id"], now.strftime("%Y-%m-%d %H:%M"), f["title"],
                                  route["dest_label"], "配信済み"])
         except Exception as e:
             print(f"  ERROR {f['title']}: {e}")
             errors.append(f"{f['title']}: {e}")
 
-    append_log(service, log_rows)
 
     # 予定曜日なのに今日の録音が無い → 院長へアラート（斉藤さんは不定期なので対象外）
+    # 21:00の回では出さず、夜の見回り（late_sweep.py）の最後23:50の回でだけ出す（2026-12-09 院長
+    # 「一日中録音していて面談を切り分けるのが遅くなる」。21:00では切り分け前で誤報になるため）
+    weekday_alert = os.environ.get("SHARE_WEEKDAY_ALERT", "1") != "0"
     for route in ROUTES:
+        if not weekday_alert:
+            break
         if route["expect_weekday"] != weekday:
             continue
         todays = [f for f in files if f["route"]["key"] == route["key"] and f["date"] == today]
@@ -470,9 +485,12 @@ def main():
             errors.append(f"途切れ判定（{route['match']}）: {e}")
 
     # 要約未生成の録音 → 院長へ知らせて翌日再試行
-    if pending:
+    # 21:00の回・夜の見回りの途中の回では出さない（同じ知らせが一晩に何通も届くため・最後の回でだけ出す）
+    if pending and (os.environ.get("LATE_QUIET") == "1" or os.environ.get("SHARE_WEEKDAY_ALERT") == "0"):
+        print(f"[夜の最後の回で知らせる] 要約待ち{len(pending)}件")
+    elif pending:
         notify_shincho("【PLAUD配信Bot】録音は見つかりましたが、PLAUD要約が未生成のため配信できませんでした"
-                       "（明日の実行で自動再試行します）。\n\n" + "\n".join(f"・{t}" for t in pending))
+                       "（明日21:00からの実行で自動再試行します）。\n\n" + "\n".join(f"・{t}" for t in pending))
 
     # 配信できた分 → 院長へ完了報告（完了通知Bot。2026-10-02 院長「完了通知って、私にしてくれた？」）
     if sent:
@@ -480,6 +498,10 @@ def main():
                        bot_id=LW_DONE_BOT_ID)
 
     print(f"完了: 配信{len(sent)}件 / 要約待ち{len(pending)}件 / エラー{len(errors)}件")
+    if errors and os.environ.get("LATE_QUIET") == "1":
+        # 夜の見回りの途中の回（late_sweep.py）は同じエラーを何度も送らない。最後の23:50の回で知らせる
+        print(f"[夜の途中の回・院長DMは最後の回で] 配信エラー{len(errors)}件")
+        sys.exit(1)
     if errors:
         notify_shincho("⚠️【PLAUD配信Bot】一部の配信に失敗しました\n\n" + "\n".join(errors), bot_id=LW_FAIL_BOT_ID)
         sys.exit(1)
@@ -494,6 +516,8 @@ if __name__ == "__main__":
         # 想定外のエラー（PLAUDの鍵切れなど）で赤になっても、院長に知らせずに終わらないように（2026-12-03）
         import traceback
         traceback.print_exc()
-        notify_shincho(f"⚠️【PLAUD配信Bot】エラーで止まりました（{type(e).__name__}: {str(e)[:150]}）。"
-                       "GitHub Actions のログを確認してください。", bot_id="12789558")
+        # 夜の見回りの途中の回（late_sweep.py）は同じエラーを何度も送らない。最後の23:50の回で知らせる
+        if os.environ.get("LATE_QUIET") != "1":
+            notify_shincho(f"⚠️【PLAUD配信Bot】エラーで止まりました（{type(e).__name__}: {str(e)[:150]}）。"
+                           "GitHub Actions のログを確認してください。", bot_id="12789558")
         sys.exit(1)

@@ -13,6 +13,10 @@
 #             （2026-08-18: 投函箱を1件も読めていない状態が3週間気づかれなかったため追加）
 # 【いつ動く】月〜土 21:00｜apotoolの sync_consult.yml から連鎖dispatchで起動
 #            （Cron-job.orgは12件で満杯のため専用ジョブは作らず相乗り）
+#            ④夜の見回り(late_sweep.py): 21:00のあとも同じジョブのまま23:50まで残り、
+#             22:00・23:00・23:50に面談・配信・朝練（水〜土）を探し直す（2026-12-09 院長「一日中録音
+#             しているから切り分けが遅くなる。もっと遅くまで取りに行って」）。曜日の「録音が無い」知らせと
+#             途中の回のエラーは最後の23:50の回でだけ院長DMへ出す。止まったら失敗通知Botへ。
 # 【共有先】  ①スプシは院長のみ（2026-07-25に軸コア共有を解除。幹部実施分のみ幹部シェア用スプシへ）
 #            ②各配信先＋アラートは院長DM ③院長スプシのみ
 # 【休診日】  休診日は面談も事務MTGもしないので、①②は何もせずに終わる。
@@ -40,11 +44,21 @@ on:
         description: "1 を入れると見張りのテスト通知だけを送る（他のBotは動かさない）"
         required: false
         default: ""
+      late_slots:
+        description: "夜の見回りの時刻（空=now,22:00,23:00,23:50／試しは now で今すぐ1回）"
+        required: false
+        default: ""
+
+# 夜の見回りで23:50まで残るため、手動でもう1本起動しても同時に走らせない（二重配信・二重記入を防ぐ）。
+# 後から起動した分は前の分が終わるまで待つ
+concurrency:
+  group: mendan-sheets
+  cancel-in-progress: false
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 230   # 21:00起動→夜の見回りが23:50すぎまで（約3時間）
 
     steps:
       - name: リポジトリをチェックアウト
@@ -99,4 +113,37 @@ jobs:
           LW_JIMU_CH:              ${{ secrets.LW_JIMU_CH }}
           SHARE_MODE:              ${{ inputs.share_mode }}
           NO_NOTIFY:               ${{ inputs.no_notify }}
+          SHARE_WEEKDAY_ALERT:     "0"   # 曜日の「録音が無い」知らせは夜の見回りの最後の回で出す
         run: python share_bot.py
+
+      - name: 夜の見回り（22:00・23:00・23:50に面談・配信・朝練を探し直す）
+        id: late
+        if: always() && inputs.watch_test != '1'
+        timeout-minutes: 200
+        env:
+          PLAUD_TOKEN:             ${{ secrets.PLAUD_TOKEN }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          GOOGLE_DOCS_ID_ASAREN:   ${{ secrets.GOOGLE_DOCS_ID_ASAREN }}
+          CLAUDE_API_KEY:          ${{ secrets.CLAUDE_API_KEY }}
+          LW_PRIVATE_KEY:          ${{ secrets.LW_PRIVATE_KEY }}
+          LW_CLIENT_SECRET:        ${{ secrets.LW_CLIENT_SECRET }}
+          LW_JIMU_CH:              ${{ secrets.LW_JIMU_CH }}
+          SHARE_MODE:              ${{ inputs.share_mode }}
+          NO_NOTIFY:               ${{ inputs.no_notify }}
+          LATE_SLOTS:              ${{ inputs.late_slots || 'now,22:00,23:00,23:50' }}
+        run: python late_sweep.py
+
+      - name: 夜の見回りが失敗・時間切れなら院長DMへ（失敗通知Bot）
+        if: always() && inputs.no_notify != '1' && inputs.no_notify != 'true' && (steps.late.outcome == 'failure' || steps.late.outcome == 'cancelled')
+        env:
+          LW_PRIVATE_KEY:   ${{ secrets.LW_PRIVATE_KEY }}
+          LW_CLIENT_SECRET: ${{ secrets.LW_CLIENT_SECRET }}
+          PLAUD_TOKEN:             ${{ secrets.PLAUD_TOKEN }}
+          GOOGLE_DOCS_ID_ASAREN:   ${{ secrets.GOOGLE_DOCS_ID_ASAREN }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'PYEOF'
+          import os, asaren_bot as b
+          b.send_alert_to_shincho("⚠️【夜の見回り（面談・朝練の探し直し）】最後の回が失敗したか、途中で止まりました。ログ: " + os.environ["RUN_URL"], bot_id=b.LW_FAIL_BOT_ID)
+          PYEOF
